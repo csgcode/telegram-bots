@@ -1,0 +1,28 @@
+[project]
+name = "jellyfin-telegram-bot"
+version = "0.1.0"
+description = "Telegram bot for routing uploaded media files into Jellyfin folders."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "python-dotenv>=1.0.1",
+    "python-telegram-bot>=21.11.1",
+]
+
+[project.scripts]
+jellyfin-telegram-bot = "jellyfin_telegram_bot.main:main"
+
+[build-system]
+requires = ["setuptools>=69.0"]
+build-backend = "setuptools.build_meta"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.5",
+]
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
