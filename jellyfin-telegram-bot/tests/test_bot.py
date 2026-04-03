@@ -150,6 +150,25 @@ def test_save_command_uses_default_route(tmp_path: Path) -> None:
     assert command_message.replies == [f"Saved to {output_path}"]
 
 
+def test_route_command_does_not_overwrite_existing_file(tmp_path: Path) -> None:
+    config = build_config(tmp_path)
+    controller = JellyfinTelegramBot(config)
+    existing = config.routes["movies"] / "movie.mkv"
+    existing.parent.mkdir(parents=True, exist_ok=True)
+    existing.write_bytes(b"existing")
+
+    source_message = FakeMessage(message_id=50, video=FakeMedia(file_name="movie.mkv", file_unique_id="new-unique"))
+    command_message = FakeMessage(message_id=51, text="/movies", reply_to_message=source_message)
+    telegram_file = FakeTelegramFile(b"new-payload")
+
+    asyncio.run(controller.route_command(FakeUpdate(command_message), FakeContext(FakeBot(telegram_file))))
+
+    new_output_path = config.routes["movies"] / "movie_new-unique.mkv"
+    assert existing.read_bytes() == b"existing"
+    assert new_output_path.read_bytes() == b"new-payload"
+    assert command_message.replies == [f"Saved to {new_output_path}"]
+
+
 def test_unauthorized_user_is_rejected(tmp_path: Path) -> None:
     config = build_config(tmp_path)
     controller = JellyfinTelegramBot(config)

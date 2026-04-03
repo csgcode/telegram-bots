@@ -6,9 +6,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 try:
-    from dotenv import load_dotenv
+    from dotenv import find_dotenv, load_dotenv
 except ModuleNotFoundError:  # pragma: no cover
-    def load_dotenv() -> bool:
+    def find_dotenv(*_: object, **__: object) -> str:
+        return ""
+
+    def load_dotenv(*_: object, **__: object) -> bool:
         return False
 
 ROUTE_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
@@ -25,22 +28,24 @@ class AppConfig:
 
 
 def load_config() -> AppConfig:
-    load_dotenv()
+    env_file = os.getenv("TELEGRAM_BOTS_ENV_FILE") or find_dotenv(usecwd=True)
+    if env_file:
+        load_dotenv(env_file)
 
-    bot_token = _require_env("BOT_TOKEN")
-    allowed_user_ids = _parse_user_ids(_require_env("ALLOWED_USER_IDS"))
-    routes = _parse_routes(_require_env("ROUTES"))
-    default_route_raw = os.getenv("DEFAULT_ROUTE", "").strip()
+    bot_token = _require_setting("JELLYFIN_TELEGRAM_BOT_TOKEN", "BOT_TOKEN")
+    allowed_user_ids = _parse_user_ids(_require_setting("JELLYFIN_TELEGRAM_ALLOWED_USER_IDS", "ALLOWED_USER_IDS"))
+    routes = _parse_routes(_require_setting("JELLYFIN_TELEGRAM_ROUTES", "ROUTES"))
+    default_route_raw = _optional_setting("JELLYFIN_TELEGRAM_DEFAULT_ROUTE", "DEFAULT_ROUTE")
     default_route = default_route_raw or None
     if default_route is not None and default_route not in routes:
         raise ValueError("DEFAULT_ROUTE must reference one of the configured routes.")
 
-    temp_dir_raw = os.getenv("TEMP_DIR", "/tmp/jellyfin-telegram-bot").strip()
+    temp_dir_raw = _optional_setting("JELLYFIN_TELEGRAM_TEMP_DIR", "TEMP_DIR") or "/tmp/jellyfin-telegram-bot"
     temp_dir = Path(temp_dir_raw).expanduser()
     if not temp_dir.is_absolute():
         raise ValueError("TEMP_DIR must be an absolute path.")
 
-    log_level = os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO"
+    log_level = (_optional_setting("JELLYFIN_TELEGRAM_LOG_LEVEL", "LOG_LEVEL") or "INFO").upper()
     return AppConfig(
         bot_token=bot_token,
         allowed_user_ids=allowed_user_ids,
@@ -51,11 +56,15 @@ def load_config() -> AppConfig:
     )
 
 
-def _require_env(name: str) -> str:
-    value = os.getenv(name, "").strip()
+def _require_setting(primary: str, fallback: str) -> str:
+    value = _optional_setting(primary, fallback)
     if not value:
-        raise ValueError(f"Missing required environment variable: {name}")
+        raise ValueError(f"Missing required environment variable: {primary}")
     return value
+
+
+def _optional_setting(primary: str, fallback: str) -> str:
+    return os.getenv(primary, os.getenv(fallback, "")).strip()
 
 
 def _parse_user_ids(raw: str) -> frozenset[int]:

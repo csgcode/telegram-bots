@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from pathlib import Path
 
 from telegram import Message, Update
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
 from jellyfin_telegram_bot.config import AppConfig
-from jellyfin_telegram_bot.storage import ensure_directory, resolve_output_path
+from jellyfin_telegram_bot.storage import ensure_directory, reserve_output_path
 
 LOGGER = logging.getLogger(__name__)
 
@@ -117,12 +118,17 @@ class JellyfinTelegramBot:
         ensure_directory(self.config.temp_dir)
 
         telegram_file = await context.bot.get_file(media.file_id)
-        output_path = resolve_output_path(destination_dir, media.filename, media.mime_type, media.file_unique_id)
-        temp_path = self.config.temp_dir / f"{media.file_unique_id}.part"
+        output_path = reserve_output_path(destination_dir, media.filename, media.mime_type, media.file_unique_id)
+        temp_path = self._temp_download_path(media, message, route_name)
 
         LOGGER.info("Downloading Telegram file for user=%s route=%s target=%s", message.from_user.id, route_name, output_path)
-        await telegram_file.download_to_drive(custom_path=str(temp_path))
-        temp_path.replace(output_path)
+        try:
+            await telegram_file.download_to_drive(custom_path=str(temp_path))
+            temp_path.replace(output_path)
+        except Exception:
+            temp_path.unlink(missing_ok=True)
+            output_path.unlink(missing_ok=True)
+            raise
 
         self.pending_media[(media.chat_id, message.from_user.id)] = media
         await message.reply_text(f"Saved to {output_path}")
@@ -154,6 +160,13 @@ class JellyfinTelegramBot:
         if not self.config.default_route:
             return ""
         return f"\n\nUse /save to store media in the default route: /{self.config.default_route}."
+
+    def _temp_download_path(self, media: MediaReference, message: Message, route_name: str) -> Path:
+        suffix = Path(media.filename or "").suffix or ".part"
+        filename = (
+            f"{media.file_unique_id}-{message.chat_id}-{message.message_id}-{message.from_user.id}-{route_name}{suffix}.part"
+        )
+        return self.config.temp_dir / filename
 
 
 def _extract_media_reference(message: Message | None) -> MediaReference | None:

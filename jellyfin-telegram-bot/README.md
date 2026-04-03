@@ -35,15 +35,15 @@ Reply: /movies
 
 ## Configuration
 
-Copy `.env.example` to `.env` and update the values.
+The repo uses a shared root `.env`. From the repository root, copy `.env.example` to `.env` and update the Jellyfin bot settings.
 
 ```env
-BOT_TOKEN=123456:telegram-bot-token
-ALLOWED_USER_IDS=111111111,222222222
-ROUTES=movies=/home/csg/media/Movies;shows=/home/csg/media/Shows;downloads=/home/csg/Downloads
-DEFAULT_ROUTE=
-TEMP_DIR=/home/csg/.cache/jellyfin-telegram-bot
-LOG_LEVEL=INFO
+JELLYFIN_TELEGRAM_BOT_TOKEN=123456:telegram-bot-token
+JELLYFIN_TELEGRAM_ALLOWED_USER_IDS=111111111,222222222
+JELLYFIN_TELEGRAM_ROUTES=movies=/home/csg/media/Movies;shows=/home/csg/media/Shows;downloads=/home/csg/Downloads
+JELLYFIN_TELEGRAM_DEFAULT_ROUTE=
+JELLYFIN_TELEGRAM_TEMP_DIR=/home/csg/.cache/jellyfin-telegram-bot
+JELLYFIN_TELEGRAM_LOG_LEVEL=INFO
 ```
 
 ### Route Format
@@ -62,6 +62,7 @@ Rules:
 Install dependencies and start the bot:
 
 ```bash
+cd /path/to/telegram-bots
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e .
@@ -73,7 +74,7 @@ jellyfin-telegram-bot
 Suggested location:
 
 ```bash
-/home/csg/apps/jellyfin-telegram-bot
+/home/csg/apps/telegram-bots
 ```
 
 Suggested `systemd --user` unit:
@@ -85,9 +86,9 @@ After=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=/home/csg/apps/jellyfin-telegram-bot
-EnvironmentFile=/home/csg/apps/jellyfin-telegram-bot/.env
-ExecStart=/home/csg/apps/jellyfin-telegram-bot/.venv/bin/jellyfin-telegram-bot
+WorkingDirectory=/home/csg/apps/telegram-bots
+EnvironmentFile=/home/csg/apps/telegram-bots/.env
+ExecStart=/home/csg/apps/telegram-bots/.venv/bin/jellyfin-telegram-bot
 Restart=on-failure
 RestartSec=5
 

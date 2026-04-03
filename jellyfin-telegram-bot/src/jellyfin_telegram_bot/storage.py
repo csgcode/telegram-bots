@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 import unicodedata
 from pathlib import Path
@@ -39,3 +40,20 @@ def resolve_output_path(destination: Path, original_name: str | None, mime_type:
     stem = candidate.stem
     suffix = candidate.suffix
     return destination / f"{stem}_{file_unique_id}{suffix}"
+
+
+def reserve_output_path(destination: Path, original_name: str | None, mime_type: str | None, file_unique_id: str) -> Path:
+    candidate = resolve_output_path(destination, original_name, mime_type, file_unique_id)
+    stem = candidate.stem
+    suffix = candidate.suffix
+    attempt = 0
+
+    while True:
+        reserved = candidate if attempt == 0 else destination / f"{stem}_{file_unique_id}_{attempt}{suffix}"
+        try:
+            fd = os.open(reserved, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o640)
+        except FileExistsError:
+            attempt += 1
+            continue
+        os.close(fd)
+        return reserved

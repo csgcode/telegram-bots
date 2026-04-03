@@ -1,2 +1,0 @@
-[console_scripts]
-jellyfin-telegram-bot = jellyfin_telegram_bot.main:main
