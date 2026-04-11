@@ -175,6 +175,19 @@ MIGRATIONS: tuple[Migration, ...] = (
         );
         """,
     ),
+    Migration(
+        version="0003_add_global_grants",
+        sql="""
+        CREATE TABLE IF NOT EXISTS global_grants (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            principal_type TEXT NOT NULL,
+            principal_id INTEGER NOT NULL,
+            role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+            CHECK (principal_type IN ('user', 'group')),
+            UNIQUE(principal_type, principal_id, role_id)
+        );
+        """,
+    ),
 )
 
 

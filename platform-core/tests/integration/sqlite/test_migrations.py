@@ -93,3 +93,30 @@ def test_migration_apply_is_atomic_per_version(
 
     assert "should_not_exist" not in table_names
     assert "9999_failing_migration" not in versions
+
+
+@pytest.mark.integration
+@pytest.mark.sqlite
+def test_upgrade_from_phase1_schema_applies_new_migration(sqlite_test_db_path: Path) -> None:
+    with sqlite3.connect(sqlite_test_db_path) as conn:
+        conn.execute(
+            """
+            CREATE TABLE schema_migrations (
+                version TEXT PRIMARY KEY,
+                applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            """
+        )
+        conn.execute("INSERT INTO schema_migrations(version) VALUES ('0001_init_schema_migrations');")
+        conn.execute("INSERT INTO schema_migrations(version) VALUES ('0002_init_platform_core_schema');")
+        conn.commit()
+
+    runner = MigrationRunner(sqlite_test_db_path)
+    runner.apply()
+
+    with sqlite3.connect(sqlite_test_db_path) as conn:
+        table_names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        versions = {row[0] for row in conn.execute("SELECT version FROM schema_migrations")}
+
+    assert "global_grants" in table_names
+    assert "0003_add_global_grants" in versions
