@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,6 +15,10 @@ from telegram_bots.core.entities import (
     Group,
     User,
 )
+
+
+class IdempotencyConflictError(ValueError):
+    pass
 
 
 class SQLiteIdentityRepository:
@@ -225,6 +230,50 @@ class SQLiteCommandRepository:
             origin_message_id=origin_message_id,
         )
 
+    def create_or_get_requested_command(
+        self,
+        idempotency_key: str,
+        app_id: int,
+        requested_by_user_id: int,
+        operation: str,
+        payload_json: str,
+        origin_bot_key: str,
+        origin_chat_id: int,
+        origin_message_id: int,
+        device_id: str | None = None,
+    ) -> Command:
+        try:
+            return self.create_requested_command(
+                idempotency_key=idempotency_key,
+                app_id=app_id,
+                requested_by_user_id=requested_by_user_id,
+                operation=operation,
+                payload_json=payload_json,
+                origin_bot_key=origin_bot_key,
+                origin_chat_id=origin_chat_id,
+                origin_message_id=origin_message_id,
+                device_id=device_id,
+            )
+        except sqlite3.IntegrityError as exc:
+            if "commands.idempotency_key" not in str(exc):
+                raise
+            existing = self.get_by_idempotency_key(idempotency_key)
+            if existing is None:
+                raise
+            if (
+                existing.app_id != app_id
+                or existing.requested_by_user_id != requested_by_user_id
+                or existing.operation != operation
+                or existing.payload_json != payload_json
+                or existing.origin_bot_key != origin_bot_key
+                or existing.origin_chat_id != origin_chat_id
+                or existing.origin_message_id != origin_message_id
+            ):
+                raise IdempotencyConflictError("Idempotency key collision with non-equivalent command payload.")
+            if device_id is not None and existing.device_id != device_id:
+                raise IdempotencyConflictError("Idempotency key collision with non-equivalent command payload.")
+            return existing
+
     def get_by_id(self, command_id: str) -> Command | None:
         with connect_sqlite(str(self.db_path)) as conn:
             row = conn.execute(
@@ -323,6 +372,169 @@ class SQLiteCommandRepository:
                 )
                 for row in rows
             ]
+
+    def transition_requested_to_accepted(self, command_id: str, device_id: str) -> bool:
+        with connect_sqlite(str(self.db_path)) as conn:
+            cursor = execute_write_with_retry(
+                conn,
+                lambda c: c.execute(
+                    """
+                    UPDATE commands
+                    SET state = 'accepted', device_id = COALESCE(device_id, ?)
+                    WHERE id = ?
+                      AND state = 'requested'
+                      AND (device_id IS NULL OR device_id = ?)
+                    """,
+                    (device_id, command_id, device_id),
+                ),
+            )
+            conn.commit()
+            if cursor.rowcount == 1:
+                return True
+
+            row = conn.execute("SELECT state, device_id FROM commands WHERE id = ?", (command_id,)).fetchone()
+            if row is None:
+                return False
+            return str(row["state"]) == "accepted" and str(row["device_id"]) == device_id
+
+    def transition_accepted_to_running(
+        self,
+        command_id: str,
+        device_id: str,
+        lease_token: str,
+        started_at: datetime | None = None,
+    ) -> bool:
+        started_at = started_at or datetime.now(UTC)
+        with connect_sqlite(str(self.db_path)) as conn:
+            cursor = execute_write_with_retry(
+                conn,
+                lambda c: c.execute(
+                    """
+                    UPDATE commands
+                    SET state = 'running'
+                    WHERE id = ? AND state = 'accepted' AND device_id = ?
+                    """,
+                    (command_id, device_id),
+                ),
+            )
+            if cursor.rowcount != 1:
+                replay_row = conn.execute(
+                    "SELECT state, device_id FROM commands WHERE id = ?",
+                    (command_id,),
+                ).fetchone()
+                if replay_row is not None and str(replay_row["state"]) == "running" and str(replay_row["device_id"]) == device_id:
+                    existing = conn.execute(
+                        """
+                        SELECT 1
+                        FROM command_attempts
+                        WHERE command_id = ?
+                          AND leased_by_device_id = ?
+                          AND lease_token = ?
+                          AND finished_at IS NULL
+                        LIMIT 1
+                        """,
+                        (command_id, device_id, lease_token),
+                    ).fetchone()
+                    conn.commit()
+                    return existing is not None
+                conn.commit()
+                return False
+
+            current_attempt_no = conn.execute(
+                "SELECT COALESCE(MAX(attempt_no), 0) FROM command_attempts WHERE command_id = ?",
+                (command_id,),
+            ).fetchone()[0]
+            next_attempt_no = int(current_attempt_no) + 1
+            execute_write_with_retry(
+                conn,
+                lambda c: c.execute(
+                    """
+                    INSERT INTO command_attempts(
+                        command_id, attempt_no, leased_by_device_id, lease_token, started_at, finished_at, error_json
+                    ) VALUES (?, ?, ?, ?, ?, NULL, NULL)
+                    """,
+                    (command_id, next_attempt_no, device_id, lease_token, started_at.isoformat()),
+                ),
+            )
+            conn.commit()
+            return True
+
+    def expire_attempt_and_retry(
+        self, command_id: str, attempt_no: int, expired_at: datetime | None = None
+    ) -> int:
+        expired_at = expired_at or datetime.now(UTC)
+        with connect_sqlite(str(self.db_path)) as conn:
+            updated = execute_write_with_retry(
+                conn,
+                lambda c: c.execute(
+                    """
+                    UPDATE command_attempts
+                    SET finished_at = ?, error_json = '{"reason":"lease_expired"}'
+                    WHERE command_id = ? AND attempt_no = ? AND finished_at IS NULL
+                    """,
+                    (expired_at.isoformat(), command_id, attempt_no),
+                ),
+            )
+            if updated.rowcount != 1:
+                raise ValueError("Attempt not found or already finished.")
+
+            execute_write_with_retry(
+                conn,
+                lambda c: c.execute(
+                    "UPDATE commands SET state = 'accepted' WHERE id = ? AND state = 'running'",
+                    (command_id,),
+                ),
+            )
+            conn.commit()
+            return attempt_no + 1
+
+    def transition_running_to_terminal(
+        self,
+        command_id: str,
+        terminal_state: str,
+        device_id: str,
+        attempt_no: int,
+        lease_token: str,
+        finished_at: datetime | None = None,
+    ) -> bool:
+        if terminal_state not in {"succeeded", "failed", "cancelled", "expired"}:
+            raise ValueError("Invalid terminal state.")
+        finished_at = finished_at or datetime.now(UTC)
+        with connect_sqlite(str(self.db_path)) as conn:
+            cursor = execute_write_with_retry(
+                conn,
+                lambda c: c.execute(
+                    """
+                    UPDATE commands
+                    SET state = ?
+                    WHERE id = ? AND state = 'running' AND device_id = ?
+                      AND EXISTS (
+                        SELECT 1
+                        FROM command_attempts ca
+                        WHERE ca.command_id = commands.id
+                          AND ca.attempt_no = ?
+                          AND ca.leased_by_device_id = ?
+                          AND ca.lease_token = ?
+                          AND ca.finished_at IS NULL
+                      )
+                    """,
+                    (terminal_state, command_id, device_id, attempt_no, device_id, lease_token),
+                ),
+            )
+            if cursor.rowcount == 1:
+                execute_write_with_retry(
+                    conn,
+                    lambda c: c.execute(
+                        """
+                        UPDATE command_attempts
+                        SET finished_at = ?
+                        WHERE command_id = ? AND attempt_no = ? AND lease_token = ? AND finished_at IS NULL
+                        """,
+                        (finished_at.isoformat(), command_id, attempt_no, lease_token),
+                    ),
+                )
+            conn.commit()
+            return cursor.rowcount == 1
 
 
 class SQLiteSessionRepository:

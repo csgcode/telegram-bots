@@ -61,7 +61,7 @@ class FakeCommandCreator:
     def __init__(self) -> None:
         self.calls: list[dict[str, object]] = []
 
-    def create_requested_command(self, **kwargs):
+    def create_or_get_requested_command(self, **kwargs):
         self.calls.append(kwargs)
         return {"id": "command-1", **kwargs}
 

@@ -8,7 +8,7 @@ from telegram_bots.core.permissions import APP_ADMIN, APP_INVOKE
 
 
 class CommandCreator(Protocol):
-    def create_requested_command(
+    def create_or_get_requested_command(
         self,
         idempotency_key: str,
         app_id: int,
@@ -118,7 +118,7 @@ class AuthorizeAndCreateCommand:
             if not device_override.allowed:
                 raise AuthorizationError(device_override.reason)
 
-        return self.command_creator.create_requested_command(
+        return self.command_creator.create_or_get_requested_command(
             idempotency_key=command_input.idempotency_key,
             app_id=app_id,
             requested_by_user_id=decision.user_id,
