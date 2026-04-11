@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from telegram_bots.adapters.sqlite.migrations import MigrationRunner
+import telegram_bots.adapters.sqlite.migrations as migrations_module
+from telegram_bots.adapters.sqlite.migrations import MIGRATIONS, Migration, MigrationRunner
 
 
 @pytest.mark.integration
@@ -20,7 +21,7 @@ def test_migrations_apply_clean_db(sqlite_test_db_path: Path) -> None:
         versions = {row[0] for row in conn.execute("SELECT version FROM schema_migrations")}
 
     assert "schema_migrations" in table_names
-    assert versions == {"0001_init_schema_migrations"}
+    assert versions == {migration.version for migration in MIGRATIONS}
 
 
 @pytest.mark.integration
@@ -56,7 +57,7 @@ def test_migrations_idempotent(sqlite_test_db_path: Path) -> None:
         second_pass_versions = {row[0] for row in conn.execute("SELECT version FROM schema_migrations")}
 
     assert first_pass_versions == second_pass_versions
-    assert len(second_pass_versions) == 1
+    assert second_pass_versions == {migration.version for migration in MIGRATIONS}
 
 
 @pytest.mark.integration
@@ -66,3 +67,29 @@ def test_sqlite_test_db_fixture_uses_test_specific_name(
 ) -> None:
     assert sqlite_test_db_path.parent == tmp_path
     assert sqlite_test_db_path.name == f"{request.node.name}.sqlite3"
+
+
+@pytest.mark.integration
+@pytest.mark.sqlite
+def test_migration_apply_is_atomic_per_version(
+    sqlite_test_db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bad_migration = Migration(
+        version="9999_failing_migration",
+        sql="""
+        CREATE TABLE should_not_exist (id INTEGER PRIMARY KEY);
+        SELECT not_a_function();
+        """,
+    )
+    monkeypatch.setattr(migrations_module, "MIGRATIONS", (*MIGRATIONS, bad_migration))
+
+    runner = MigrationRunner(sqlite_test_db_path)
+    with pytest.raises(sqlite3.Error):
+        runner.apply()
+
+    with sqlite3.connect(sqlite_test_db_path) as conn:
+        table_names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        versions = {row[0] for row in conn.execute("SELECT version FROM schema_migrations")}
+
+    assert "should_not_exist" not in table_names
+    assert "9999_failing_migration" not in versions
